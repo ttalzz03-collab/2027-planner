@@ -69,8 +69,14 @@ main{width:100%;max-width:1600px;margin:auto;padding:30px clamp(18px,4vw,58px) 7
 @media(max-width:520px){#widgetArea{grid-template-columns:1fr}}
 
 </style>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<style>
+#cloudPill{position:fixed;right:18px;top:16px;z-index:15;background:#39271f;color:#fff7ed;border:1px solid #ad8d55;padding:9px 13px;font-size:10px;letter-spacing:.5px;box-shadow:0 5px 20px #39271f22}#cloudPanel{position:fixed;inset:0;background:#1d1712a8;display:none;align-items:center;justify-content:center;padding:18px;z-index:60}#cloudPanel.open{display:flex}#cloudPanel .cloudbox{background:#fffdf9;color:#30251f;width:min(460px,100%);padding:25px;box-shadow:0 20px 60px #0003}#cloudPanel h2{font:28px "Playfair Display",serif;margin:0 0 8px}#cloudPanel p{font-size:11px;color:#89796d;line-height:1.6}#cloudPanel label{display:block;font-size:10px;color:#89796d;margin:12px 0 5px}#cloudPanel input{width:100%;padding:10px;border:1px solid #e7ded2;background:#fffefa;font-size:12px}#cloudPanel .cloudactions{display:flex;gap:8px;flex-wrap:wrap;margin-top:16px}#cloudPanel button{border:1px solid #ad8d55;background:#39271f;color:white;padding:10px 13px;font-size:10px}#cloudPanel button.secondary{background:transparent;color:#735a3d}#cloudStatus{font-size:10px;margin-top:12px;color:#68765f;min-height:15px}
+</style>
 </head>
 <body>
+<button id="cloudPill">☁ Connect account</button>
+<div id="cloudPanel"><div class="cloudbox"><h2>Cloud account</h2><p>Connect your planner to Supabase to sign in and sync your planner data across devices. Your publishable key is safe for browser use when Row Level Security is enabled.</p><label>Supabase Project URL</label><input id="cloudUrl" value="https://dmdultmbshnhvrxzbdoe.supabase.co" readonly><label>Supabase publishable key</label><input id="cloudKey" type="password" autocomplete="off" placeholder="Paste your sb_publishable_… key here"><label>Email</label><input id="cloudEmail" type="email" autocomplete="email" placeholder="you@example.com"><label>Password</label><input id="cloudPassword" type="password" autocomplete="current-password" placeholder="At least 6 characters"><div class="cloudactions"><button id="cloudSignIn">Sign in</button><button id="cloudSignUp" class="secondary">Create account</button><button id="cloudClose" class="secondary">Close</button></div><div id="cloudStatus"></div></div></div>
 <div class="app">
 <aside class="sidebar">
  <div class="brand"><h1 id="brandTitle">2027</h1><span>THE YEAR EDITION</span></div>
@@ -214,7 +220,7 @@ main{width:100%;max-width:1600px;margin:auto;padding:30px clamp(18px,4vw,58px) 7
 const KEY='yearEdition2027';
 const fresh=()=>({tasks:[],events:[],schedule:{},habits:['Gym / workouts','Daily steps','Water','Reading','Night-time skincare','Vitamins / supplements','Sleep schedule','Waking early','Bedtime routine','No-spend day','Saving money','Cleaning / tidying','Eating clean','Self-care'],habitLogs:{},dailyMetrics:{},metricTargets:{steps:10000,water:8,sleep:8,workout:30},moods:{},waterLogs:{},periods:[],transactions:[],wishlist:[],subscriptions:[],orders:[],guests:[],suppliers:[],weddingTasks:[],journal:[],bible:[],bucket:[],birthdays:[],vision:[],widgets:[],reviews:{},settings:{title:'2027',initial:'Y',quote:'Small steps every day add up to remarkable things.',quoteBy:'YOUR NOTE TO SELF',accent:'#ad8d55',page:'#f5f0e8',heading:'Playfair Display',body:'DM Sans',weeklyBudget:0,savingsGoal:0,weddingBudget:0}});
 let data=load();function load(){try{return {...fresh(),...JSON.parse(localStorage.getItem(KEY)||'{}'),settings:{...fresh().settings,...(JSON.parse(localStorage.getItem(KEY)||'{}').settings||{})}}}catch(e){return fresh()}}
-function save(){localStorage.setItem(KEY,JSON.stringify(data));toast('Saved in this browser');refreshOverview()}
+function save(){localStorage.setItem(KEY,JSON.stringify(data));toast(cloudUser?'Saved':'Saved in this browser');refreshOverview();scheduleCloudSave()}
 function toast(t){let el=document.getElementById('toast');el.textContent=t;el.classList.add('show');setTimeout(()=>el.classList.remove('show'),1300)}
 const $=id=>document.getElementById(id),todayISO=()=>new Date().toISOString().slice(0,10),fmt=n=>new Intl.NumberFormat('en-AU',{style:'currency',currency:'AUD',maximumFractionDigits:2}).format(Number(n)||0),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function id(){return Date.now().toString(36)+Math.random().toString(36).slice(2,7)}
@@ -323,5 +329,65 @@ function renderHistory(){let end=$('historyEnd').value||todayISO(),range=+$('his
 $('historyEnd').value=todayISO();$('historyRefresh').onclick=renderHistory;$('historyRange').onchange=renderHistory;$('historyEnd').onchange=renderHistory;
 
 applySettings();renderCalendars();renderDayEvents();renderTasks();renderDaily();renderHabits();renderMetrics();renderMood();renderPeriod();renderFinance();renderBusiness();renderWedding();renderWriting();renderVision();renderWidgets();refreshOverview();clock();setInterval(clock,30000);
+
+// Supabase account + cloud sync. The publishable key is entered locally by the user;
+// it is never sent to this assistant or embedded in the source file.
+let cloudClient=null, cloudUser=null, cloudReady=false, cloudTimer=null;
+const cloudStatus=(msg)=>{const el=$('cloudStatus');if(el)el.textContent=msg};
+$('cloudPill').onclick=()=>{$('cloudPanel').classList.add('open');if(cloudUser)cloudStatus('Signed in as '+cloudUser.email);};
+$('cloudClose').onclick=()=>$('cloudPanel').classList.remove('open');
+function initCloudClient(){
+ const key=$('cloudKey').value.trim()||localStorage.getItem('plannerSupabasePublishableKey')||'';
+ if(!key){cloudStatus('Paste your Supabase publishable key first.');return false;}
+ $('cloudKey').value=key;localStorage.setItem('plannerSupabasePublishableKey',key);
+ if(!window.supabase?.createClient){cloudStatus('Supabase library did not load. Refresh the page and try again.');return false;}
+ cloudClient=window.supabase.createClient('https://dmdultmbshnhvrxzbdoe.supabase.co',key);
+ return true;
+}
+async function cloudLoadOrCreate(user){
+ cloudReady=false;
+ const {data:row,error}=await cloudClient.from('planner_data').select('planner_json').eq('user_id',user.id).maybeSingle();
+ if(error)throw error;
+ if(row?.planner_json && Object.keys(row.planner_json).length){
+   data={...fresh(),...row.planner_json,settings:{...fresh().settings,...(row.planner_json.settings||{})}};
+   localStorage.setItem(KEY,JSON.stringify(data));
+   applySettings();renderCalendars();renderDayEvents();renderTasks();renderDaily();renderHabits();renderMetrics();renderMood();renderPeriod();renderFinance();renderBusiness();renderWedding();renderWriting();renderVision();renderWidgets();refreshOverview();
+   if(document.querySelector('.page.active')?.id==='history')renderHistory();
+   cloudStatus('Your saved planner data has been loaded.');
+ } else {
+   const {error:upErr}=await cloudClient.from('planner_data').upsert({user_id:user.id,planner_json:data,updated_at:new Date().toISOString()},{onConflict:'user_id'});
+   if(upErr)throw upErr;
+   cloudStatus('Your current planner has been backed up to your account.');
+ }
+ cloudReady=true;
+}
+function scheduleCloudSave(){
+ if(!cloudClient||!cloudUser||!cloudReady)return;
+ clearTimeout(cloudTimer);
+ cloudTimer=setTimeout(async()=>{
+   try{
+     const {error}=await cloudClient.from('planner_data').upsert({user_id:cloudUser.id,planner_json:data,updated_at:new Date().toISOString()},{onConflict:'user_id'});
+     if(error)throw error;
+     cloudStatus('Cloud sync saved · '+new Date().toLocaleTimeString('en-AU',{hour:'2-digit',minute:'2-digit'}));
+   }catch(e){cloudStatus('Cloud sync error: '+(e.message||'Please try again.'));}
+ },900);
+}
+async function cloudAuth(mode){
+ try{
+  if(!initCloudClient())return;
+  const email=$('cloudEmail').value.trim(),password=$('cloudPassword').value;
+  if(!email||!password){cloudStatus('Enter your email and password.');return;}
+  cloudStatus(mode==='signup'?'Creating your account…':'Signing in…');
+  let result=mode==='signup'?await cloudClient.auth.signUp({email,password}):await cloudClient.auth.signInWithPassword({email,password});
+  if(result.error)throw result.error;
+  if(!result.data.session){cloudStatus('Check your email for the Supabase confirmation link, then return here and sign in.');return;}
+  cloudUser=result.data.user;
+  await cloudLoadOrCreate(cloudUser);
+  $('cloudPill').textContent='☁ '+(cloudUser.email||'Account');
+ }catch(e){cloudReady=false;cloudStatus(e.message||'Could not connect. Check the details and try again.');}
+}
+$('cloudSignIn').onclick=()=>cloudAuth('signin');
+$('cloudSignUp').onclick=()=>cloudAuth('signup');
+
 </script>
 </body></html>
